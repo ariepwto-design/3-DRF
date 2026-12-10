@@ -1,0 +1,7 @@
+"metode","ukuran","gabungan","bersama_1","bersama_2","bersama_3","terpisah_1","terpisah_2","terpisah_3"
+"3-DRF","nyata (%)",100,83,7,97,100,20,100
+"3-DRF","p_gabung",2.24e-33,0.000286,0.454,3.69e-07,1.1e-30,0.338,1.3e-29
+"3Trees cp 0,01","nyata (%)",7,7,0,0,7,0,0
+"3Trees cp 0,01","p_gabung",1,1,1,1,1,1,1
+"3Trees cp bawaan","nyata (%)",100,100,7,93,100,7,100
+"3Trees cp bawaan","p_gabung",1.26e-15,3.37e-12,1,3.17e-06,9.98e-13,1,2.16e-07

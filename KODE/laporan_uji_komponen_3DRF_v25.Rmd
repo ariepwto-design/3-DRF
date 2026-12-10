@@ -1,0 +1,312 @@
+---
+title: "Uji Komponen Nonlinier 3-DRF dan 3Trees: Galat Tipe I, Kuasa, dan Penerapan pada PISA"
+author: "Arie Purwanto"
+date: "`r format(Sys.time(), '%d %B %Y, %H:%M')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    theme: cosmo
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(comment = "##", fig.align = "center", fig.width = 9, fig.height = 4.5,
+                      message = FALSE, warning = FALSE)
+options(width = 120)
+```
+
+<div style="border:1px solid #2c7be5; border-radius:6px; padding:12px 16px; background:#f3f8ff; margin-bottom:16px;">
+**Isi laporan.** Laporan ini mengevaluasi Algoritma 3 (inferensi pascaseleksi 3-DRF) dan membandingkannya dengan uji pohon 3Trees [Gottard dkk. 2023]. Bagian 3 menjalankan **satu ulangan** M1, M2, dan M3 langkah demi langkah. Bagian 4 merangkum **100 ulangan** yang dijalankan di server. Bagian 5 merangkum uji komponen pada **30 pembagian sekolah PISA**.
+
+**Cara menjalankan.** Simpan berkas ini di `~/3-DRF/KODE`, buka di RStudio Server, lalu klik **Knit → Knit to HTML** (±8 menit). Hasil 100 ulangan dan PISA harus sudah ada di `~/3-DRF/HASIL/UJI_M123_30_v25` dan `~/3-DRF/HASIL/PISA_UJI_KOMPONEN_v25` (skrip `uji_M123_30ulangan_v25.R` dan `uji_komponen_PISA_v25.R`). Seluruh tabel (CSV) dan gambar (PNG 300 dpi) disimpan di `~/3-DRF/HASIL/LAPORAN_UJI_KOMPONEN_v25`.
+</div>
+
+# Latar belakang dan pertanyaan
+
+Pemeriksaan kode menunjukkan bahwa 3Trees pada simulasi dan evaluasi prediksi PISA dijalankan dengan cp bawaan **Mix3Trees** ($10^{-4}$), sedangkan analisis pohon PISA pada naskah sebelumnya memakai cp $=0{,}01$. Laporan ini menjawab tiga pertanyaan:
+
+1. Apakah 3Trees dengan cp bawaan menumbuhkan pohon pada hubungan linier (M1), dan apakah pohon tersebut lolos uji pada data terpisah?
+2. Berapa galat tipe I dan kuasa uji komponen Algoritma 3 dibandingkan dengan uji pohon 3Trees?
+3. Apakah kesimpulan uji komponen pada PISA berubah bila 3Trees dijalankan dengan cp bawaan?
+
+Tiga cara uji yang dibandingkan pada data estimasi $D_E$:
+
+| Cara uji | Hipotesis nol | Uji |
+|:--|:--|:--|
+| Gabungan | seluruh komponen tidak berkontribusi | rasio kemungkinan (ML), db = banyaknya komponen |
+| Bersama | komponen ke-$t$ tidak berkontribusi, komponen lain tetap di dalam model | rasio kemungkinan |
+| Terpisah | komponen ke-$t$ tidak berkontribusi, hanya komponen tersebut di dalam model | rasio kemungkinan |
+
+# Pengaturan
+
+**Input:** fungsi simulasi K1_v24 dan Algoritma 2 (`simulasi_3DRF_setel.R`), paket **lme4** dan **Mix3Trees**.
+
+```{r pengaturan}
+WORKER_SETEL <- TRUE
+source(path.expand("~/3-DRF/KODE/simulasi_3DRF_setel_v25.R"))   # v25: 3-DRF mtry floor(p_t / 3), Algoritma 2, DRF dimuat
+library(lme4)
+DIR_UJI  <- file.path(HASIL_DIR, "UJI_M123_30_v25")
+DIR_PISA <- file.path(HASIL_DIR, "PISA_UJI_KOMPONEN_v25")
+DIR_LAP  <- file.path(HASIL_DIR, "LAPORAN_UJI_KOMPONEN_v25")
+dir.create(DIR_LAP, showWarnings = FALSE, recursive = TRUE)
+SEED_BAGI <- 2026
+KOND <- which(DESAIN$ICC == 0.1 & DESAIN$rho == 0.2 & DESAIN$G == 100 & DESAIN$n == 30)
+DESAIN[KOND, ]
+args(Mix3Trees::fit3Trees)   # pengaturan bawaan 3Trees: cp = 1e-4, maxd = 3, nmin = 10
+```
+
+# Satu ulangan, langkah demi langkah
+
+## Fungsi uji
+
+```{r fungsi-uji}
+form_L <- paste(XZ_VAR, collapse = " + ")
+lr <- function(D, komp_penuh, komp_buang) {                       # uji rasio kemungkinan (ML)
+  f1 <- as.formula(paste("Y ~", paste(c(form_L, komp_penuh), collapse = " + "), "+ (1 | id_kelompok)"))
+  sisa <- setdiff(komp_penuh, komp_buang)
+  f0 <- as.formula(paste("Y ~", paste(c(form_L, sisa), collapse = " + "), "+ (1 | id_kelompok)"))
+  a <- anova(lmer(f0, data = D, REML = FALSE), lmer(f1, data = D, REML = FALSE))
+  a$`Pr(>Chisq)`[2]
+}
+tiga_cara <- function(D, komp) {
+  p <- setNames(rep(NA_real_, 7), c("gabungan", paste0("bersama_", 1:3), paste0("terpisah_", 1:3)))
+  ada <- komp[!is.na(komp)]
+  if (!length(ada)) return(p)
+  p["gabungan"] <- lr(D, ada, ada)
+  for (t in 1:3) if (!is.na(komp[t])) {
+    p[paste0("bersama_", t)]  <- lr(D, ada, komp[t])
+    p[paste0("terpisah_", t)] <- lr(D, komp[t], komp[t])
+  }
+  p
+}
+```
+
+## Langkah 1. Bangkitkan data dan bagi klaster
+
+Data identik dengan ulangan pertama K1_v24. Seratus klaster dibagi acak menjadi data seleksi $D_S$ dan data estimasi $D_E$, masing-masing 50 klaster.
+
+```{r langkah1}
+siapkan <- function(id_kond, mc = 1) {
+  kond <- DESAIN[id_kond, ]
+  data_XZ <- generate_XZ(G = kond$G, n = kond$n, rho = kond$rho, seed = SEED_XZ + 1000 * id_kond + mc)
+  dat <- generate_Y(data_XZ, kond$model, kond$ICC, seed = SEED_Y + 1000 * id_kond + mc)$data
+  set.seed(SEED_BAGI + id_kond + 1000 * (mc - 1))
+  kel <- unique(dat$id_kelompok); g_S <- sample(kel, floor(length(kel) / 2))
+  list(model = kond$model, D_S = dat[dat$id_kelompok %in% g_S, ], D_E = dat[!dat$id_kelompok %in% g_S, ],
+       seed = SEED_MODEL + 1000 * id_kond + 10 * mc)
+}
+data1 <- lapply(KOND, siapkan)
+names(data1) <- sapply(data1, `[[`, "model")
+sapply(data1, function(d) c(n_S = nrow(d$D_S), n_E = nrow(d$D_E), klaster_S = length(unique(d$D_S$id_kelompok))))
+head(data1$M2$D_S[, c("id_kelompok", XZ_VAR, "Y")])
+```
+
+## Langkah 2. 3-DRF: Algoritma 2 pada $D_S$, komponen $F_1$–$F_3$ pada $D_E$
+
+```{r langkah2}
+jalankan_3drf <- function(d) {
+  k <- setel_3drf(d$D_S, d$seed)
+  f <- fit_kand(d$D_S, KANDIDAT$ns[k], KANDIDAT$mtry[k], d$seed)$h
+  W <- sapply(f$hutan, function(h) pred_drf(h$model, d$D_E[, h$vars, drop = FALSE]) - h$center)
+  colnames(W) <- c("F1", "F2", "F3")
+  list(ns = KANDIDAT$ns[k], mtry = KANDIDAT$mtry[k], f = f, W = W,
+       p = tiga_cara(cbind(d$D_E, W), c("F1", "F2", "F3")))
+}
+t0 <- Sys.time()
+drf1 <- parallel::mclapply(data1, jalankan_3drf, mc.cores = 3)
+cat("Waktu:", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), "menit\n")
+t(sapply(drf1, function(x) c(nodesize = x$ns, mtry = x$mtry, signif(x$p, 3))))
+```
+
+Kepentingan permutasi di dalam setiap komponen pada $D_E$ (porsi, %):
+
+```{r langkah2-kep}
+kep_drf <- function(x, D_E, n_acak = 10) {
+  do.call(rbind, lapply(1:3, function(t) {
+    h <- x$f$hutan[[t]]; v <- h$vars
+    s <- sapply(v, function(p) { set.seed(match(p, XZ_VAR)); mean(replicate(n_acak, {
+      d <- D_E[, v, drop = FALSE]; d[[p]] <- sample(d[[p]])
+      mean((x$W[, t] - (pred_drf(h$model, d) - h$center))^2) })) })
+    data.frame(komponen = paste0("DRF", t), peubah = v, porsi = round(100 * s / sum(s), 1))
+  }))
+}
+for (m in names(drf1)) {
+  k <- kep_drf(drf1[[m]], data1[[m]]$D_E)
+  cat("\n==", m, "==\n")
+  for (t in unique(k$komponen)) { z <- k[k$komponen == t, ]; z <- z[order(-z$porsi), ]
+    cat(t, ":", paste(sprintf("%s %.1f%%", z$peubah, z$porsi), collapse = "; "), "\n") }
+}
+```
+
+## Langkah 3. 3Trees pada $D_S$ dan uji faktor daun pada $D_E$
+
+```{r langkah3}
+jalankan_3trees <- function(d, cp = NULL) {
+  arg <- list(Y = d$D_S$Y, X = d$D_S[, XZ_VAR], gr = factor(d$D_S$id_kelompok), covLin = XZ_VAR,
+              covT1 = X_VAR, covT2 = Z_VAR, covT3 = XZ_VAR, niter = HP_3TREES$niter, re_form = "(1|gr)")
+  if (!is.null(cp)) arg$cp <- cp
+  m <- do.call(Mix3Trees::fit3Trees, arg)
+  pohon <- list(T1 = m$Tree1, T2 = m$Tree2, T3 = m$Tree3)
+  D <- d$D_E; komp <- rep(NA_character_, 3)
+  for (t in 1:3) {
+    D[[paste0("T", t)]] <- factor(round(predict(pohon[[t]], newdata = d$D_E), 8))
+    if (nlevels(D[[paste0("T", t)]]) > 1) komp[t] <- paste0("T", t)
+  }
+  list(pohon = pohon, daun = sapply(pohon, function(t) sum(t$frame$var == "<leaf>")), p = tiga_cara(D, komp))
+}
+t3b <- lapply(data1, jalankan_3trees)
+t3c <- lapply(data1, jalankan_3trees, cp = c(0.01, 0.01, 0.01))
+cat("Banyak daun, cp bawaan:\n"); print(t(sapply(t3b, `[[`, "daun")))
+cat("\nBanyak daun, cp 0,01:\n"); print(t(sapply(t3c, `[[`, "daun")))
+cat("\nNilai-p, cp bawaan:\n"); print(t(sapply(t3b, function(x) signif(x$p, 3))))
+```
+
+Kepentingan peubah pohon 3Trees cp bawaan (porsi, %):
+
+```{r langkah3-kep}
+for (m in names(t3b)) for (k in names(t3b[[m]]$pohon)) {
+  vi <- t3b[[m]]$pohon[[k]]$variable.importance
+  cat(m, k, ":", if (is.null(vi)) "hanya akar" else paste(sprintf("%s %.1f%%", names(vi), 100 * vi / sum(vi)), collapse = "; "), "\n")
+}
+```
+
+Pohon 3Trees cp bawaan pada M1 (hubungan linier):
+
+```{r langkah3-plot, fig.height = 3.5}
+gbr_pohon <- function(t, judul) if (nrow(t$frame) > 1) {
+  plot(t, uniform = TRUE, margin = 0.08, main = judul); text(t, cex = 0.7, digits = 2)
+} else { plot.new(); title(paste(judul, "(hanya akar)")) }
+gambar_M1 <- function() { par(mfrow = c(1, 3), mar = c(1, 1, 2, 1))
+  for (k in 1:3) gbr_pohon(t3b$M1$pohon[[k]], paste0("M1, 3Trees cp bawaan: T", k)) }
+png(file.path(DIR_LAP, "pohon_3Trees_M1_ulangan1.png"), 3000, 1200, res = 300); gambar_M1(); invisible(dev.off())
+gambar_M1()
+```
+
+## Pemeriksaan: ulangan ini sama dengan hasil 100 ulangan
+
+```{r cek-ulangan1}
+H <- read.csv(file.path(DIR_UJI, "uji_M123_30ulangan.csv"))
+cocok <- sapply(names(drf1), function(m) {
+  h <- H[H$model == m & H$mc == 1, ]
+  c(DRF = max(abs(drf1[[m]]$p - unlist(h[paste0("DRF_", names(drf1[[m]]$p))])), na.rm = TRUE),
+    T3b = max(abs(t3b[[m]]$p - unlist(h[paste0("T3b_", names(t3b[[m]]$p))])), na.rm = TRUE))
+})
+cocok   # selisih maksimum nilai-p; 0 berarti identik
+```
+
+# Hasil 100 ulangan
+
+Simulasi penuh dijalankan di server dengan `uji_M123_30ulangan_v25.R` (20 inti, ±35 menit; tugas yang sudah selesai dilewati). Potongan berikut **tidak dijalankan** saat Knit:
+
+```{r mc-penuh, eval = FALSE}
+# Di Terminal RStudio Server:
+#   cd ~/3-DRF/KODE
+#   OMP_NUM_THREADS=1 nohup Rscript uji_M123_30ulangan_v25.R > ~/3-DRF/HASIL/log_uji_M123.txt 2>&1 &
+#   ls ~/3-DRF/HASIL/UJI_M123_30_v25/mc | wc -l      # kemajuan (target 300)
+```
+
+**Input:** `UJI_M123_30_v25/uji_M123_30ulangan.csv` (satu baris per model × ulangan).
+
+```{r mc-baca}
+dim(H); table(H$model)
+pers <- function(v) round(100 * mean(!is.na(v) & v < 0.05))
+kol <- c("gabungan", paste0("bersama_", 1:3), paste0("terpisah_", 1:3))
+tab_p <- do.call(rbind, lapply(c("DRF", "T3b", "T3c"), function(m) do.call(rbind, lapply(split(H, H$model), function(d)
+  data.frame(metode = c(DRF = "3-DRF", T3b = "3Trees cp bawaan", T3c = "3Trees cp 0,01")[[m]], model = d$model[1], R = nrow(d),
+             t(sapply(kol, function(k) pers(d[[paste0(m, "_", k)]]))))))))
+rownames(tab_p) <- NULL
+knitr::kable(tab_p, caption = "Persentase ulangan dengan p < 0,05 (M1 = galat tipe I; M2, M3 = kuasa)")
+write.csv(tab_p, file.path(DIR_LAP, "T_persen_signifikan_100ulangan.csv"), row.names = FALSE)
+```
+
+Galat baku Monte Carlo persentase pada taraf 5% dengan 100 ulangan adalah $\sqrt{0{,}05\times0{,}95/100}\approx2{,}2$ poin.
+
+```{r mc-gambar, fig.height = 4}
+gambar_mc <- function() {
+  par(mfrow = c(1, 4), mar = c(4, 4, 2.5, 0.5), oma = c(2.5, 0, 0, 0))
+  warna <- c(`3-DRF` = "#0072B2", `3Trees cp bawaan` = "#A6D854", `3Trees cp 0,01` = "#999999")
+  for (k in c("gabungan", "bersama_1", "bersama_2", "bersama_3")) {
+    M <- tapply(tab_p[[k]], tab_p[, c("metode", "model")], identity)[names(warna), ]
+    barplot(M, beside = TRUE, col = warna, ylim = c(0, 100), ylab = "% ulangan p < 0,05",
+            main = c(gabungan = "Uji gabungan", bersama_1 = "Komponen siswa", bersama_2 = "Komponen klaster",
+                     bersama_3 = "Komponen lintas tingkat")[k])
+    abline(h = 5, lty = 2, col = "red")
+  }
+  par(fig = c(0, 1, 0, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0), new = TRUE); plot.new()
+  legend("bottom", names(warna), fill = warna, horiz = TRUE, bty = "n", cex = 0.9)
+}
+png(file.path(DIR_LAP, "persen_signifikan_100ulangan.png"), 3000, 1350, res = 300); gambar_mc(); invisible(dev.off())
+gambar_mc()
+```
+
+Garis merah putus-putus menandai taraf 5%. Pada M1, batang yang mendekati garis merah menunjukkan galat tipe I yang terjaga.
+
+```{r mc-lain}
+kep <- aggregate(H[, c(paste0("DRF_kepbenar_", 1:3), paste0("T3b_kepbenar_", 1:3))] * 100, by = list(model = H$model),
+                 FUN = function(v) round(mean(v, na.rm = TRUE), 1))
+knitr::kable(kep[kep$model != "M1", ], caption = "Rataan porsi kepentingan pada peubah yang benar (%)")
+daun <- aggregate(H[, c(paste0("T3b_daun_", 1:3), paste0("T3c_daun_", 1:3))], by = list(model = H$model),
+                  FUN = function(v) sprintf("%.1f (%d%%)", mean(v), round(100 * mean(v == 1))))
+knitr::kable(daun, caption = "Rataan banyak daun 3Trees (persentase hanya akar)")
+knitr::kable(aggregate(H[, c("kor_F1F3", "kor_F2F3", "sd_F1", "sd_F2", "sd_F3")], by = list(model = H$model),
+                       FUN = function(v) round(mean(v), 3)), caption = "3-DRF: korelasi antarkomponen dan simpangan baku F")
+table(H$model, paste0(100 * H$ns, "%, ", H$mtry))
+write.csv(kep, file.path(DIR_LAP, "T_kepentingan_benar.csv"), row.names = FALSE)
+```
+
+# Uji komponen pada PISA
+
+Skrip `uji_komponen_PISA_v25.R` membangun ulang 3-DRF pada 30 pembagian sekolah Algoritma 3 (nodesize dan mtry terpilih sama) dan menjalankan 3Trees dengan cp bawaan dan cp 0,01 pada $D_S$ yang sama.
+
+**Input:** `PISA_UJI_KOMPONEN_v25/split/uk_001.rds` ... `uk_030.rds`.
+
+```{r pisa}
+HP <- lapply(list.files(file.path(DIR_PISA, "split"), pattern = "^uk_.*\\.rds$", full.names = TRUE), readRDS)
+P <- do.call(rbind, lapply(HP, function(h) rbind(
+  data.frame(r = h$r, metode = "3-DRF", t(h$p_drf)),
+  data.frame(r = h$r, metode = "3Trees cp bawaan", t(h$t3b$p)),
+  data.frame(r = h$r, metode = "3Trees cp 0,01", t(h$t3c$p)))))
+ring <- do.call(rbind, lapply(split(P, P$metode), function(d) {
+  M <- as.matrix(d[, kol]); M1 <- M; M1[is.na(M1)] <- 1
+  rbind(data.frame(metode = d$metode[1], ukuran = "nyata (%)", t(sapply(kol, function(k) pers(d[[k]])))),
+        data.frame(metode = d$metode[1], ukuran = "p_gabung", t(signif(pmin(2 * apply(M1, 2, median), 1), 3))))
+}))
+rownames(ring) <- NULL
+knitr::kable(ring, caption = "PISA: persentase pembagian signifikan dan nilai-p gabungan Meinshausen (30 pembagian)")
+write.csv(ring, file.path(DIR_LAP, "T_PISA_uji_komponen.csv"), row.names = FALSE)
+cat("Rataan banyak daun 3Trees cp bawaan (T1, T2, T3):", round(colMeans(t(sapply(HP, function(h) h$t3b$daun))), 1), "\n")
+```
+
+Kepentingan peubah pohon 3Trees cp bawaan pada pembagian pertama:
+
+```{r pisa-kep}
+h1 <- HP[[which(sapply(HP, `[[`, "r") == 1)]]
+for (k in 1:3) { vi <- h1$t3b$kep[[k]]
+  cat("T", k, ":", if (is.null(vi)) "hanya akar" else paste(sprintf("%s %.1f%%", names(vi), vi), collapse = "; "), "\n", sep = "") }
+```
+
+```{r pisa-pohon, fig.height = 4}
+gambar_pisa <- function() { par(mfrow = c(1, 3), mar = c(1, 1, 2, 1))
+  for (k in 1:3) gbr_pohon(h1$t3b$pohon[[k]], paste0("PISA, 3Trees cp bawaan: T", k)) }
+png(file.path(DIR_LAP, "pohon_3Trees_PISA_pembagian1.png"), 3300, 1400, res = 300); gambar_pisa(); invisible(dev.off())
+gambar_pisa()
+```
+
+# Simpulan untuk naskah
+
+1. Dengan cp bawaan, 3Trees menumbuhkan pohon bahkan pada M1, dengan pemisah pada peubah yang tidak berpengaruh; pohon tersebut umumnya tidak signifikan pada $D_E$. Dengan cp $=0{,}01$, pohon M1 hanya berupa akar tetapi kuasa pada M2 rendah.
+2. Uji gabungan Algoritma 3 menjaga galat tipe I mendekati 5% dan memiliki kuasa tinggi pada M2 dan M3; uji gabungan 3Trees cp bawaan lebih longgar pada M1 dan lebih lemah pada M2.
+3. Komponen klaster sulit dideteksi oleh kedua metode pada 50 klaster data seleksi; DRF$_3$ dapat menyerap pola tingkat individu, sehingga uji per komponen ditafsirkan bersama kepentingan peubah.
+4. Pada PISA dengan cp bawaan, 3Trees dan 3-DRF mengidentifikasi pola nonlinier tingkat siswa pada peubah yang sama; bukti 3-DRF lebih kuat pada uji gabungan.
+
+# Ekspor dan informasi sesi
+
+```{r ekspor}
+writeLines(capture.output(sessionInfo()), file.path(DIR_LAP, "sessionInfo.txt"))
+list.files(DIR_LAP)
+```
+
+**Mengunduh ke laptop:** panel *Files* → `3-DRF/HASIL/LAPORAN_UJI_KOMPONEN_v25` → centang semua → *More* → *Export*. Berkas HTML laporan berada di folder yang sama dengan berkas `.Rmd` ini (`~/3-DRF/KODE`).

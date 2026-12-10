@@ -1,0 +1,78 @@
+# 3-DRF: mixed-effects models with three double random forests
+
+Code and result summaries for the article
+
+> Purwanto, A., Wijayanto, H., Susetyo, B., and Erfiani. *Multilevel mixed-effects models with three double random forests (3-DRF): algorithms, simulation study, and application to PISA 2025 Indonesia.* Submitted to *Journal of Applied Statistics*.
+
+3-DRF replaces the three regression trees of 3Trees (Gottard et al. 2023) by three double random forests for regression (DRF-R): one for individual-level predictors, one for cluster-level predictors, and one for cross-level interactions, estimated by backfitting together with a linear mixed model.
+
+## Requirements
+
+* R (>= 4.4) with packages `lme4`, `Mix3Trees`, `ranger`, `LongituRF`, `rpart`, `randomForest`, `MASS`, `parallel`.
+* The DRF-R implementation from https://github.com/ariepwto-design/DRF-R:
+  copy `R/DRF_regresi.R` into `KODE/` and the C sources in `src/` into `DRF/src/`.
+  The scripts compile the shared library on first use (`siapkan_drf()`).
+
+## Folder layout (scripts assume the project root is `~/3-DRF`)
+
+```
+KODE/    R and shell scripts (v25 = version used in the article)
+DRF/src  DRF-R C sources (from the DRF-R repository)
+DATA/    analysis file for PISA 2025 Indonesia (see "Data")
+HASIL/   result summaries (CSV) written by the scripts
+```
+
+## Reproducing the article
+
+| Article | Script(s) | Output folder |
+|---|---|---|
+| Algorithm 1 (3-DRF estimation), Sections 2.1–2.2 | `fit_3drf()` and `predict_3drf()` in `KODE/simulasi_3DRF_K1_v25.R` | – |
+| Algorithm 2 (tuning), Section 2.3 | `KODE/simulasi_3DRF_setel_v25.R` | `HASIL/K1_v25_setel` |
+| Simulation, default 3-DRF (Tables 2–4, Figure 1) | `KODE/simulasi_3DRF_K1_v25.R` | `HASIL/K1_v25` |
+| Split-plot ANOVA and Tukey tests | `KODE/anova_petak_3DRF_v25.R` | `HASIL/K1_v25` |
+| Type I error and power of component tests (Table 5) | `KODE/uji_M123_30ulangan_v25.R`, `KODE/uji_M123_kondisi_tambahan_v25.R` | `HASIL/UJI_M123_30_v25`, `HASIL/UJI_M123_TAMBAHAN_v25` |
+| PISA prediction (Table 6) | `KODE/penerapan_PISA_3DRF_v25.R` | `HASIL/PISA_PENERAPAN_v25` |
+| PISA Algorithm 3 (Tables 7–8) | `KODE/algoritma4_PISA_v25.R`, `KODE/uji_komponen_PISA_v25.R` | `HASIL/PISA_ALG4_v25`, `HASIL/PISA_UJI_KOMPONEN_v25` |
+| PISA importance and surrogate trees | `KODE/kepentingan_F_PISA_v25.R`, `KODE/pengganti_F_PISA_v25.R` | `HASIL/PISA_UJI_KOMPONEN_v25` |
+| Whole pipeline | `KODE/jalankan_semua_v25.sh <cores>` | – |
+
+The comparison methods (True-ME, LMM, 3Trees, 3Trees-RF, MERF) were run once in version v24 with the same data, folds, and seeds; v25 re-runs only 3-DRF and merges the v24 comparator results. The v24 scripts are in `KODE/v24/` (they write to `HASIL/K1_v24`, `HASIL/PISA_PENERAPAN`, and related folders, which the v25 scripts read).
+
+`KODE/pilot_pemusatan_v25.R` is a verification script showing that centering the forest predictions in Algorithm 1 changes the fitted values only at rounding level.
+
+## Language note
+
+The code was written in Indonesian. Folder, file, function, and column names are kept unchanged so that the scripts run as published; the glossary below gives their English meaning.
+
+| Indonesian | English |
+|---|---|
+| `KODE`, `HASIL`, `DATA` | code, results, data |
+| `pengaturan` | settings |
+| `simulasi`, `kajian` | simulation, study |
+| `setel` / `hasil tuning`, `bawaan` | tuned, default |
+| `uji`, `uji_komponen` | test, component test |
+| `penerapan` | application |
+| `kepentingan` | (permutation) importance |
+| `pengganti` | surrogate (tree) |
+| `anova_petak` | split-plot ANOVA |
+| `ulangan`, `mc` | replication |
+| `kondisi`, `kondisi_tambahan` | condition, additional conditions |
+| `arah` | fold direction in two-fold cross-validation |
+| `latih`, `uji` (data) | training, test |
+| `klaster`, `kelompok` | cluster |
+| `peubah`, `komponen` | variable, component |
+| `metode`, `model` | method, response model (M1–M3) |
+| `est_*`, `bias_*` | estimate, bias |
+| `iterasi`, `konvergen` | iteration, converged |
+| `detik`, `galat` | seconds, error message |
+| `pembagian` | sample split (Algorithm 3) |
+| `laporan`, `ringkasan` | report, summary |
+| `jalankan_semua` | run all |
+
+## Data
+
+PISA 2025 data are openly available from the OECD PISA 2025 Database. `DATA/EXCEL_KAJIAN_1.csv` is the analysis file derived from the OECD student and school questionnaire files (one plausible value, PV1MATH; schools with 25–45 sampled students and complete records; 10,797 students in 290 schools). Source: OECD (2026), PISA 2025 Database.
+
+## License
+
+GPL (>= 2), the same license as R and the randomForest code on which DRF-R is based.
