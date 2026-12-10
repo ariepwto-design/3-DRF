@@ -75,4 +75,4 @@ PISA 2025 data are openly available from the OECD PISA 2025 Database. `DATA/EXCE
 
 ## License
 
-GPL (>= 2), the same license as R and the randomForest code on which DRF-R is based.
+GNU General Public License v3.0 (see LICENSE).
